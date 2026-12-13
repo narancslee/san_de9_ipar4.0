@@ -1,0 +1,47 @@
+name: CI - san_de9_ipar4
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test-and-verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest
+
+      - name: Verify package metadata and Python syntax
+        run: |
+          python -m py_compile setup.py run_campaign.py launch/ipar4_cell.launch.py san_de9_ipar4/*.py test/*.py
+          python -c "import xml.etree.ElementTree as ET; tree = ET.parse('package.xml'); assert tree.getroot().find('name').text == 'san_de9_ipar4'"
+          test -f resource/san_de9_ipar4
+
+      - name: Run deterministic pytest suite
+        run: PYTHONPATH=. pytest -v
+
+      - name: Run reproducible measurement campaign
+        run: |
+          PYTHONPATH=. python run_campaign.py
+          test -f results/summary.json
+          test -f results/scenario_1_normal_mission.csv
+          test -f results/scenario_2_obstacle_avoidance.csv
+          test -f results/scenario_3_sensor_fault_injection.csv
+          test -f results/scenario_4_operator_pause_and_fault_reset.csv
+
+      - name: Smoke test live dashboard
+        run: |
+          PYTHONPATH=. python -m san_de9_ipar4.live_dashboard --live-sim operator --speed 0 --max-frames 3 --no-clear > /dev/null

@@ -1,51 +1,77 @@
 # san_de9_ipar4
 
-Ipar 4.0 kiberfizikai intralogisztikai AGV-cella ROS 2 Humble Python csomag a Széchenyi István Egyetem **Ipar 4.0 technológiák (`GKNB_INTM087`)** kurzusához.
+Industry 4.0 cyber-physical intralogistics AGV cell implemented as a ROS 2 Humble Python package for the **Industry 4.0 Technologies (`GKNB_INTM087`)** course at Széchenyi István University.
 
-- **Szerző:** Sánta Roland (`DE95M9`)
-- **Szak:** Mérnökinformatikus BSc (nappali tagozat)
-- **Licenc:** MIT ([LICENSE](LICENSE))
+The system boundary is intentionally scoped to a **1D rail/corridor intralogistics AGV cell** operating at 20 Hz (50 ms control cycle), focusing on multi-station tracking (`[2.5, 5.5, 8.0] m`), hysteresis-protected two-zone obstacle safety, a fail-closed sensor watchdog, active human operator control, and end-to-end supervisory telemetry. Out-of-scope concerns (2D SLAM, fleet dispatching, battery management, and ERP/MES storage) interface cleanly through the cell's JSON telemetry boundary.
 
-## Rendszerarchitektúra
+- **Author:** Sánta Roland (`DE95M9`)
+- **Program:** Computer Science Engineering BSc
+- **License:** MIT ([LICENSE](LICENSE))
 
-A rendszer három ROS 2 csomópontból, egy terminálos élő megjelenítőből és egy ROS-független, determinisztikus szabályozási magból (`san_de9_ipar4/core_logic.py`) áll, amely 20 Hz-es (50 ms ciklusidejű) zárt hurkú intralogisztikai működést valósít meg:
+## CPS Component Classification
+
+| CPS Layer | System Component | Role & Responsibility | Interface / Implementation |
+|---|---|---|---|
+| **Physical** | 1D rail/corridor AGV plant, stations (`[2.5, 5.5, 8.0] m`), dynamic aisle obstacle | Vehicle kinematics, station servicing, and physical obstacle clearance along the corridor | `agv_simulator` / `AGVSimulatorCore` (`dt = 0.05 s`) |
+| **Transducer (Sensor / Actuator)** | Odometry encoder, forward range sensor, velocity drive interface | Noisy position (`σ = 0.008 m`) and obstacle distance (`σ = 0.015 m`) acquisition; velocity actuation | `/odom` (`Odometry`), `/obstacle_distance` (`Float32`), `/cmd_vel` (`Twist`) at 20 Hz |
+| **Logical** | ROS-independent control core, controller node, cell supervisor, CI verification | Multi-station tracking, two-zone safety with `0.09 m` hysteresis, `0.35 s` fail-closed watchdog, 7-state FSM, latency KPIs | `core_logic.py`, `agv_controller`, `cell_supervisor`, `/agv/control_decision`, `/agv/cell_telemetry` |
+| **Human** | Cell operator and commissioning engineer | Active `PAUSE`, `RESUME`, and conditional `RESET_FAULT` intervention; live telemetry monitoring | `/agv/operator_cmd` (`String`), `live_dashboard`, `run_demo.sh` |
+
+## System Architecture
+
+The control, safety, and telemetry logic is isolated inside `san_de9_ipar4/core_logic.py` and shared identically across the three ROS 2 Humble nodes (`agv_simulator`, `agv_controller`, `cell_supervisor`), the terminal live dashboard (`live_dashboard`), the deterministic `pytest` suite, and the campaign runner (`run_campaign.py`).
 
 ```mermaid
 graph LR
-    SIM["/agv_simulator<br/>(20 Hz kinematika + zaj)"] -->|"/odom<br/>nav_msgs/Odometry"| CTRL["/agv_controller<br/>(core_logic + watchdog)"]
+    SIM["/agv_simulator<br/>(20 Hz kinematics + noise)"] -->|"/odom<br/>nav_msgs/Odometry"| CTRL["/agv_controller<br/>(core_logic + watchdog)"]
     SIM -->|"/obstacle_distance<br/>std_msgs/Float32"| CTRL
-    OP["Operátor (Emberi CPS)"] -->|"/agv/operator_cmd<br/>PAUSE | RESUME | RESET_FAULT"| CTRL
+    OP["Operator (Human CPS)"] -->|"/agv/operator_cmd<br/>PAUSE | RESUME | RESET_FAULT"| CTRL
     CTRL -->|"/cmd_vel<br/>geometry_msgs/Twist"| SIM
-    CTRL -->|"/agv/control_decision<br/>std_msgs/String (JSON)"| SUP["/cell_supervisor<br/>(késleltetés + KPI)"]
+    CTRL -->|"/agv/control_decision<br/>std_msgs/String (JSON)"| SUP["/cell_supervisor<br/>(latency + KPIs)"]
     SUP -->|"/agv/cell_telemetry<br/>std_msgs/String (JSON)"| DASH["/live_dashboard & MES"]
 ```
 
-### Fő komponensek
+![System architecture and ROS 2 pub-sub dataflow](docs/figures/fig1_architecture.png)
 
-1. **`san_de9_ipar4/core_logic.py`** (ROS-független mag):
-   - Többállomásos intralogisztikai pályakövetés (`[2.5, 5.5, 8.0] m`), sebesség-invariáns: `0.0 <= v <= max_speed`.
-   - Kétzónás akadályvédelem hiszterézissel (`h = 0.09 m`): lassítási zóna (`<= 1.60 m`, kilépés `> 1.69 m`, max. `0.35 m/s`) és vészmegállási zóna (`<= 0.75 m`, kilépés `> 0.84 m`, `0.0 m/s`).
-   - Fail-closed szenzor-watchdog: ha `/odom` vagy `/obstacle_distance` kora `> 0.35 s`, azonnali `0.0 m/s` parancs és reteszelt `SAFETY_FAULT` állapot, amely visszatérő szenzorjelek esetén is reteszelve marad operátori `RESET_FAULT` nyugtázásig.
-   - Aktív emberi CPS interfész: `PAUSE` (`OPERATOR_PAUSED`), `RESUME` és feltételes `RESET_FAULT` (csak friss szenzoroknál elfogadott).
-   - 7-állapotú diszkrét állapotgép: `IDLE`, `NAVIGATING`, `AVOIDING_SLOWDOWN`, `OBSTACLE_HOLD`, `OPERATOR_PAUSED`, `SAFETY_FAULT`, `MISSION_COMPLETE`.
-2. **`agv_simulator`**: 20 Hz-es 1D kinematikai és szenzorszimulátor Gauss-zajjal (`odom_noise_std=0.008 m`, `obstacle_noise_std=0.015 m`), akadály-ablakkal (`obstacle_position_m`, `obstacle_appear_s`, `obstacle_clear_s`) és hibainjektálással (`fault_inject_after_s`, `fault_clear_after_s`).
-3. **`agv_controller`**: feliratkozik `/odom`, `/obstacle_distance` és `/agv/operator_cmd` topikokra, 20 Hz-en végrehajtja a `core_logic` lépést, és publikál `/cmd_vel` és `/agv/control_decision` (JSON) topikokra.
-4. **`cell_supervisor`**: feliratkozik `/agv/control_decision` topikra, számítja az end-to-end késleltetést (`latency_ms`, `avg_latency_ms`, `max_latency_ms`) és az állapotváltásokat, majd publikál `/agv/cell_telemetry` (JSON) topikra.
-5. **`live_dashboard`**: ANSI terminálos valós idejű megjelenítő ROS 2 (`/agv/cell_telemetry`) és standalone (`--live-sim`, `--replay`) módban.
+### Key Safety & Control Properties
 
-## Gyors indítás konténerben (Podman / Docker)
+- **Multi-station tracking:** proportional velocity control (`kp = 0.85`, `max_speed = 1.0 m/s`, tolerance `0.06 m`) across `[2.5, 5.5, 8.0] m` with velocity invariant `0.0 <= v <= max_speed`.
+- **Two-zone obstacle safety with hysteresis (`0.09 m`):**
+  - Slowdown zone: enter at `<= 1.60 m`, exit at `> 1.69 m` (`AVOIDING_SLOWDOWN`, `v <= 0.35 m/s`).
+  - Emergency hold zone: enter at `<= 0.75 m`, exit at `> 0.84 m` (`OBSTACLE_HOLD`, `v = 0.0 m/s`).
+- **Fail-closed sensor watchdog (`0.35 s`):** if either `/odom` or `/obstacle_distance` exceeds `0.35 s` age, `cmd_vel` immediately drops to `0.0 m/s` and `SAFETY_FAULT` latches. Even if sensor streams recover, the cell remains latched until an explicit operator `RESET_FAULT` command is received while both sensors are fresh.
+- **Discrete state machine (7 states):** `IDLE`, `NAVIGATING`, `AVOIDING_SLOWDOWN`, `OBSTACLE_HOLD`, `OPERATOR_PAUSED`, `SAFETY_FAULT`, `MISSION_COMPLETE`.
 
-A `Containerfile` `ros:humble-ros-base` alapra építi a csomagot `/ws` munkakönyvtárban. A `run_demo.sh` Fedora Podman (`--security-opt label=disable`) és Docker környezetben is futtatható:
+## Validation & KPI Summary
+
+The table below compares the deterministic 20 Hz core campaign ([results/summary.json](results/summary.json)) side-by-side with the live 3-node ROS 2 Humble DDS container run ([results/ros2_live_telemetry.json](results/ros2_live_telemetry.json), 50 ms cycle budget):
+
+| Run / Scenario | Mode | Samples / Msgs | Final State | Final Pos [m] | Transitions | Hold / Pause / Fault | Avg Latency [ms] | P95 Latency [ms] | Max Latency [ms] |
+|---|---|---:|---|---:|---:|---|---:|---:|---:|
+| `scenario_1_normal_mission` | Deterministic core | 320 | `MISSION_COMPLETE` | 7.9425 | 1 | 0 / 0 / 0 | 0.0582 | 0.0900 | 0.1718 |
+| `scenario_2_obstacle_avoidance` | Deterministic core | 480 | `MISSION_COMPLETE` | 7.9343 | 4 | 1 / 0 / 0 | 0.0538 | 0.0816 | 0.1973 |
+| `scenario_3_sensor_fault_injection` | Deterministic core | 160 | `SAFETY_FAULT` | 2.2882 | 1 | 0 / 0 / 1 | 0.0552 | 0.0853 | 0.1937 |
+| `scenario_4_operator_pause_and_fault_reset` | Deterministic core | 440 | `MISSION_COMPLETE` | 7.9482 | 5 | 0 / 1 / 1 | 0.0551 | 0.0904 | 0.1820 |
+| **Live ROS 2 Humble DDS Cell** | **Container DDS (20 Hz)** | **337** | **`MISSION_COMPLETE`** | **7.9411** | **6** | **0 / 1 / 0** | **7.8047** | **50.9556** | **52.8321** |
+
+- In `scenario_2_obstacle_avoidance`, minimum true obstacle clearance is `0.7333 m` with a single clean hold transition (`obstacle_hold_count = 1`), confirming chattering-free hysteresis under `σ = 0.015 m` sensor noise.
+- In the live ROS 2 Humble DDS run, all 6 topics (`/odom`, `/obstacle_distance`, `/cmd_vel`, `/agv/operator_cmd`, `/agv/control_decision`, `/agv/cell_telemetry`) were verified with real `PAUSE`/`RESUME` operator commands and obstacle slowdown (`IDLE` → `NAVIGATING` → `OPERATOR_PAUSED` → `NAVIGATING` → `AVOIDING_SLOWDOWN` → `NAVIGATING` → `MISSION_COMPLETE`).
+
+![Scenario 4: Operator PAUSE/RESUME and conditional RESET_FAULT](docs/figures/fig7_scenario4_operator.png)
+
+## Quick Start with Container (Podman / Docker)
+
+[Containerfile](Containerfile) builds the package on `ros:humble-ros-base` inside `/ws`. [run_demo.sh](run_demo.sh) supports both Fedora Podman (`--security-opt label=disable`) and Docker:
 
 ```bash
-./run_demo.sh normal      # Normál többállomásos küldetés (ROS 2 Humble)
-./run_demo.sh obstacle    # Kétzónás akadályvédelem (ROS 2 Humble)
-./run_demo.sh fault       # Szenzor-hibainjektálás és watchdog (ROS 2 Humble)
-./run_demo.sh dashboard   # Élő terminálos operátori dashboard
-./run_demo.sh test        # pytest + run_campaign.py konténerben
+./run_demo.sh normal      # Normal multi-station mission (ROS 2 Humble)
+./run_demo.sh obstacle    # Two-zone obstacle avoidance (ROS 2 Humble)
+./run_demo.sh fault       # Sensor fault injection & watchdog (ROS 2 Humble)
+./run_demo.sh dashboard   # Live ANSI operator dashboard
+./run_demo.sh test        # Run pytest + campaign inside container
 ```
 
-## Natív ROS 2 Humble telepítés és futtatás
+## Native ROS 2 Humble Build & Run
 
 ```bash
 mkdir -p ~/ros2_ws/src
@@ -57,29 +83,29 @@ colcon build --packages-select san_de9_ipar4 --symlink-install
 source install/setup.bash
 ```
 
-Indítás:
+Launch the 3-node cell:
 ```bash
 ros2 launch san_de9_ipar4 ipar4_cell.launch.py
 ```
 
-Operátori parancsok küldése élő futás közben:
+Send live operator commands on `/agv/operator_cmd`:
 ```bash
 ros2 topic pub --once /agv/operator_cmd std_msgs/msg/String "{data: 'PAUSE'}"
 ros2 topic pub --once /agv/operator_cmd std_msgs/msg/String "{data: 'RESUME'}"
 ros2 topic pub --once /agv/operator_cmd std_msgs/msg/String "{data: 'RESET_FAULT'}"
 ```
 
-Élő terminálos dashboard indítása:
+Run the live ANSI terminal dashboard:
 ```bash
-# ROS 2 módban (/agv/cell_telemetry feliratkozás)
+# Live ROS 2 mode (subscribes to /agv/cell_telemetry)
 ros2 run san_de9_ipar4 live_dashboard --ros
 
-# Standalone szimuláció vagy CSV visszajátszás ROS 2 nélkül
+# Standalone simulation or CSV replay without ROS 2
 PYTHONPATH=. python3 -m san_de9_ipar4.live_dashboard --live-sim operator --speed 1.0
 PYTHONPATH=. python3 -m san_de9_ipar4.live_dashboard --replay results/scenario_2_obstacle_avoidance.csv --speed 2.0
 ```
 
-## Tesztelés és mérési kampány
+## Testing & Measurement Campaign
 
 ```bash
 pip install -r requirements.txt
@@ -88,19 +114,4 @@ PYTHONPATH=. python3 run_campaign.py
 python3 scripts/generate_figures.py
 ```
 
-### Determinisztikus mérési kampány (`results/summary.json`)
-
-| Forgatókönyv | Végső állapot | Végső pozíció [m] | Állapotváltás | Hold / Pause | Átlag / Max késleltetés [ms] |
-|---|---|---:|---:|---:|---:|
-| `scenario_1_normal_mission` | `MISSION_COMPLETE` | 7,9425 | 1 | 0 / 0 | 0,0582 / 0,1718 |
-| `scenario_2_obstacle_avoidance` | `MISSION_COMPLETE` | 7,9344 | 4 | 1 / 0 | 0,0538 / 0,1973 |
-| `scenario_3_sensor_fault_injection` | `SAFETY_FAULT` | 2,2882 | 1 | 0 / 0 | 0,0552 / 0,1937 |
-| `scenario_4_operator_pause_and_fault_reset` | `MISSION_COMPLETE` | 7,9480 | 5 | 0 / 1 | 0,0551 / 0,1820 |
-
-### Valós ROS 2 Humble DDS futtatási bizonyíték (`results/ros2_live_telemetry.json`)
-
-A `Containerfile` alapján futtatott valós 3 node-os ROS 2 Humble cella (`ros2 launch san_de9_ipar4 ipar4_cell.launch.py`) élő DDS telemetria-mérése:
-- **Rögzített `/agv/cell_telemetry` üzenetek:** 337 db
-- **Észlelt állapotok:** `IDLE` → `NAVIGATING` → `OPERATOR_PAUSED` → `NAVIGATING` → `AVOIDING_SLOWDOWN` → `NAVIGATING` → `MISSION_COMPLETE`
-- **Végső pozíció:** `7,9411 m` (`state_transitions = 6`, `operator_pause_count = 1`, `safety_fault_count = 0`)
-- **Valós DDS késleltetés:** átlag `7,8047 ms`, P95 `50,9556 ms`, maximum `52,8321 ms`
+All 8 deterministic unit/scenario tests are defined in [test/test_ipar4_cell.py](test/test_ipar4_cell.py) and executed automatically on every push via [.github/workflows/ci.yml](.github/workflows/ci.yml).

@@ -59,6 +59,16 @@ The table below compares the deterministic 20 Hz core campaign ([results/summary
 
 ![Scenario 4: Operator PAUSE/RESUME and conditional RESET_FAULT](docs/figures/fig7_scenario4_operator.png)
 
+​- Although live ROS 2 Humble container DDS `p95` (`50.9556 ms`) and `max` (`52.8321 ms`) latencies sit around the `50 ms` (`20 Hz`) control-cycle budget due to container/DDS scheduling jitter (compared to `~0.05–0.20 ms` in the deterministic core), the mission still completed cleanly (`MISSION_COMPLETE`, `6` state transitions, `337` messages).
+
+## Demo Video
+
+A standalone 1–2 minute walkthrough video is available at [docs/videos/ipar4_demo.mp4](docs/videos/ipar4_demo.mp4) (`1280×720`, `30 fps`, H.264 + AAC, `66.23 s`), covering:
+
+​- `pytest -v` (`8/8` deterministic tests) and the 4-scenario `20 Hz` campaign,
+​- live operator interventions (`PAUSE`, `RESUME`, `RESET_FAULT`) and two-zone obstacle safety (`0.75 m` hold / `1.60 m` slowdown with `0.09 m` hysteresis),
+​- `results/` KPI summary, ROS 2 Humble DDS telemetry (`337` messages, `6/6` topics), and `fig6` / `fig7` figures.
+
 ## Quick Start with Container (Podman / Docker)
 
 [Containerfile](Containerfile) builds the package on `ros:humble-ros-base` inside `/ws`. [run_demo.sh](run_demo.sh) supports both Fedora Podman (`--security-opt label=disable`) and Docker:
